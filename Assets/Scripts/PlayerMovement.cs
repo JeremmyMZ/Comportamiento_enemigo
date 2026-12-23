@@ -1,23 +1,39 @@
 using UnityEngine;
-using UnityEngine.InputSystem;
 
+[RequireComponent(typeof(CharacterController))]
+[RequireComponent(typeof(PlayerInputReader))]
 public class PlayerMovement : MonoBehaviour
 {
     [Header("Movimiento")]
     [SerializeField] private float moveSpeed = 4f;
+    [SerializeField] private float sprintSpeed = 7f;
     [SerializeField] private float rotationSpeed = 12f;
 
-    [Header("Animación")]
-    [SerializeField] private Animator animator;
-    [SerializeField] private float referenceWalkSpeed = 2.2f;
+    [Header("Salto y gravedad")]
+    [SerializeField] private float jumpHeight = 1.5f;
+    [SerializeField] private float gravity = -9.81f;
+    [SerializeField] private bool checkGround = true;
 
-    [Header("Referencia de cámara (opcional)")]
+    [Header("Referencias")]
+    [SerializeField] private Animator animator;
     [SerializeField] private Transform cameraTransform;
 
-    private static readonly int SpeedHash = Animator.StringToHash("Speed");
+    private CharacterController controller;
+    private PlayerInputReader inputReader;
+    private float verticalVelocity;
+    private float currentSpeed;
+    private bool isRunning;
+
+    private static readonly int IsWalkingHash = Animator.StringToHash("isWalking");
+    private static readonly int IsRunningHash = Animator.StringToHash("isRunning");
+    private static readonly int IsGroundedHash = Animator.StringToHash("isGrounded");
+    private static readonly int JumpHash = Animator.StringToHash("Jump");
 
     private void Awake()
     {
+        controller = GetComponent<CharacterController>();
+        inputReader = GetComponent<PlayerInputReader>();
+
         if (animator == null)
         {
             animator = GetComponent<Animator>();
@@ -27,27 +43,59 @@ public class PlayerMovement : MonoBehaviour
         {
             cameraTransform = Camera.main.transform;
         }
+
+        currentSpeed = moveSpeed;
     }
 
     private void Update()
     {
-        Vector2 input = ReadMoveInput();
-        Vector3 direction = GetCameraRelativeDirection(input);
+        Vector2 moveInput = Vector2.ClampMagnitude(inputReader.MoveInput, 1f);
+        bool isMoving = moveInput.sqrMagnitude > 0.01f;
 
-        bool isMoving = direction.sqrMagnitude > 0.001f;
+        Sprint(isMoving);
+        Jump();
+
+        Vector3 direction = GetCameraRelativeDirection(moveInput);
         if (isMoving)
         {
-            direction.Normalize();
-            transform.position += direction * (moveSpeed * Time.deltaTime);
-
-            Quaternion targetRotation = Quaternion.LookRotation(direction, Vector3.up);
+            Quaternion targetRotation = Quaternion.LookRotation(direction.normalized, Vector3.up);
             transform.rotation = Quaternion.Slerp(transform.rotation, targetRotation, rotationSpeed * Time.deltaTime);
         }
 
+        verticalVelocity += gravity * Time.deltaTime;
+        Vector3 velocity = direction * currentSpeed + Vector3.up * verticalVelocity;
+        controller.Move(velocity * Time.deltaTime);
+
         if (animator != null)
         {
-            float animSpeed = (isMoving && referenceWalkSpeed > 0.01f) ? moveSpeed / referenceWalkSpeed : 0f;
-            animator.SetFloat(SpeedHash, animSpeed);
+            animator.SetBool(IsWalkingHash, isMoving);
+            animator.SetBool(IsRunningHash, isRunning);
+            animator.SetBool(IsGroundedHash, controller.isGrounded);
+        }
+    }
+
+    private void Sprint(bool isMoving)
+    {
+        isRunning = isMoving && inputReader.IsSprinting;
+        currentSpeed = isRunning ? sprintSpeed : moveSpeed;
+    }
+
+    private void Jump()
+    {
+        if (controller.isGrounded && verticalVelocity < 0f)
+        {
+            verticalVelocity = -2f;
+        }
+
+        bool canJump = !checkGround || controller.isGrounded;
+        if (inputReader.JumpPressed && canJump)
+        {
+            verticalVelocity = Mathf.Sqrt(jumpHeight * -2f * gravity);
+
+            if (animator != null)
+            {
+                animator.SetTrigger(JumpHash);
+            }
         }
     }
 
@@ -67,21 +115,5 @@ public class PlayerMovement : MonoBehaviour
         right.Normalize();
 
         return forward * input.y + right * input.x;
-    }
-
-    private static Vector2 ReadMoveInput()
-    {
-        Keyboard keyboard = Keyboard.current;
-        if (keyboard == null) return Vector2.zero;
-
-        float x = 0f;
-        float y = 0f;
-
-        if (keyboard.aKey.isPressed || keyboard.leftArrowKey.isPressed) x -= 1f;
-        if (keyboard.dKey.isPressed || keyboard.rightArrowKey.isPressed) x += 1f;
-        if (keyboard.sKey.isPressed || keyboard.downArrowKey.isPressed) y -= 1f;
-        if (keyboard.wKey.isPressed || keyboard.upArrowKey.isPressed) y += 1f;
-
-        return new Vector2(x, y);
     }
 }

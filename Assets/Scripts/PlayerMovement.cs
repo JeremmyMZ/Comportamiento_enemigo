@@ -14,20 +14,47 @@ public class PlayerMovement : MonoBehaviour
     [SerializeField] private float gravity = -9.81f;
     [SerializeField] private bool checkGround = true;
 
+    [Header("Multi-Idle aleatorio")]
+    [SerializeField, Min(1)] private int idleVariantCount = 3;
+    [SerializeField, Min(0.5f)] private float minIdleChangeTime = 3f;
+    [SerializeField, Min(0.5f)] private float maxIdleChangeTime = 6f;
+
     [Header("Referencias")]
     [SerializeField] private Animator animator;
     [SerializeField] private Transform cameraTransform;
 
+    [Header("Debug FSM")]
+    [SerializeField] private bool logStateTransitions = false;
+    [SerializeField] private string currentStateName;
+
+    public static readonly int IsIdleHash = Animator.StringToHash("isIdle");
+    public static readonly int IsWalkingHash = Animator.StringToHash("isWalking");
+    public static readonly int IsRunningHash = Animator.StringToHash("isRunning");
+    public static readonly int IsJumpingHash = Animator.StringToHash("isJumping");
+    public static readonly int IsFallingHash = Animator.StringToHash("isFalling");
+    public static readonly int IsGroundedHash = Animator.StringToHash("isGrounded");
+    public static readonly int IdleIndexHash = Animator.StringToHash("idleIndex");
+
     private CharacterController controller;
     private PlayerInputReader inputReader;
+    private StateMachine machine;
+    private Vector2 moveInput;
     private float verticalVelocity;
-    private float currentSpeed;
-    private bool isRunning;
 
-    private static readonly int IsWalkingHash = Animator.StringToHash("isWalking");
-    private static readonly int IsRunningHash = Animator.StringToHash("isRunning");
-    private static readonly int IsGroundedHash = Animator.StringToHash("isGrounded");
-    private static readonly int JumpHash = Animator.StringToHash("Jump");
+    public IdleState IdleState { get; private set; }
+    public WalkingState WalkingState { get; private set; }
+    public RunningState RunningState { get; private set; }
+    public JumpState JumpState { get; private set; }
+    public FallingState FallingState { get; private set; }
+
+    public float MoveSpeed => moveSpeed;
+    public float SprintSpeed => sprintSpeed;
+    public int IdleVariantCount => idleVariantCount;
+    public bool HasMoveInput => moveInput.sqrMagnitude > 0.01f;
+    public bool IsSprinting => inputReader != null && inputReader.IsSprinting;
+    public bool IsGrounded => controller != null && controller.isGrounded;
+    public float VerticalVelocity => verticalVelocity;
+    public string CurrentStateName => machine?.currentState?.GetType().Name ?? "None";
 
     private void Awake()
     {
@@ -44,58 +71,94 @@ public class PlayerMovement : MonoBehaviour
             cameraTransform = Camera.main.transform;
         }
 
-        currentSpeed = moveSpeed;
+        machine = new StateMachine(logStateTransitions);
+        IdleState = new IdleState(this, machine);
+        WalkingState = new WalkingState(this, machine);
+        RunningState = new RunningState(this, machine);
+        JumpState = new JumpState(this, machine);
+        FallingState = new FallingState(this, machine);
+    }
+
+    private void Start()
+    {
+        machine.ChangeState(IdleState);
+        currentStateName = CurrentStateName;
     }
 
     private void Update()
     {
-        Vector2 moveInput = Vector2.ClampMagnitude(inputReader.MoveInput, 1f);
-        bool isMoving = moveInput.sqrMagnitude > 0.01f;
+        moveInput = Vector2.ClampMagnitude(inputReader.MoveInput, 1f);
 
-        Sprint(isMoving);
-        Jump();
+        machine.Tick();
 
+        if (animator != null)
+        {
+            animator.SetBool(IsGroundedHash, controller.isGrounded);
+        }
+
+        currentStateName = CurrentStateName;
+    }
+
+    public bool CanJump()
+    {
+        bool groundOk = !checkGround || controller.isGrounded;
+        return inputReader.JumpPressed && groundOk;
+    }
+
+    public void ApplyJumpImpulse()
+    {
+        verticalVelocity = Mathf.Sqrt(jumpHeight * -2f * gravity);
+    }
+
+    public void ResetVerticalVelocityOnGround()
+    {
+        if (controller.isGrounded && verticalVelocity < 0f)
+        {
+            verticalVelocity = -2f;
+        }
+    }
+
+    public IState GetGroundedState()
+    {
+        if (!HasMoveInput) return IdleState;
+        return IsSprinting ? RunningState : WalkingState;
+    }
+
+    public void MoveCharacter(float horizontalSpeed)
+    {
         Vector3 direction = GetCameraRelativeDirection(moveInput);
-        if (isMoving)
+
+        if (HasMoveInput && direction.sqrMagnitude > 0.0001f)
         {
             Quaternion targetRotation = Quaternion.LookRotation(direction.normalized, Vector3.up);
             transform.rotation = Quaternion.Slerp(transform.rotation, targetRotation, rotationSpeed * Time.deltaTime);
         }
 
         verticalVelocity += gravity * Time.deltaTime;
-        Vector3 velocity = direction * currentSpeed + Vector3.up * verticalVelocity;
+        Vector3 velocity = direction * horizontalSpeed + Vector3.up * verticalVelocity;
         controller.Move(velocity * Time.deltaTime);
+    }
 
+    public float GetRandomIdleInterval()
+    {
+        float min = Mathf.Min(minIdleChangeTime, maxIdleChangeTime);
+        float max = Mathf.Max(minIdleChangeTime, maxIdleChangeTime);
+        return Random.Range(min, max);
+    }
+
+    public void SetAnimatorBool(int parameterHash, bool value)
+    {
         if (animator != null)
         {
-            animator.SetBool(IsWalkingHash, isMoving);
-            animator.SetBool(IsRunningHash, isRunning);
-            animator.SetBool(IsGroundedHash, controller.isGrounded);
+            animator.SetBool(parameterHash, value);
         }
     }
 
-    private void Sprint(bool isMoving)
+    public void SetAnimatorInt(int parameterHash, int value)
     {
-        isRunning = isMoving && inputReader.IsSprinting;
-        currentSpeed = isRunning ? sprintSpeed : moveSpeed;
-    }
-
-    private void Jump()
-    {
-        if (controller.isGrounded && verticalVelocity < 0f)
+        if (animator != null)
         {
-            verticalVelocity = -2f;
-        }
-
-        bool canJump = !checkGround || controller.isGrounded;
-        if (inputReader.JumpPressed && canJump)
-        {
-            verticalVelocity = Mathf.Sqrt(jumpHeight * -2f * gravity);
-
-            if (animator != null)
-            {
-                animator.SetTrigger(JumpHash);
-            }
+            animator.SetInteger(parameterHash, value);
         }
     }
 
